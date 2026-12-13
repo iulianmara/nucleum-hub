@@ -1,14 +1,14 @@
 {
   "edition": "sale",
-  "version": "1.1",
-  "build": "2026-11-19.9ed9d4d",
-  "commit": "9ed9d4d",
-  "commitSha": "9ed9d4d9ec5d3e8b36830395fe3fe8c67ee93bd0",
+  "version": "1.1.1",
+  "build": "2026-12-13.a89f4fd",
+  "commit": "a89f4fd",
+  "commitSha": "a89f4fd541421b394328e7610396efd54243b8b5",
   "dirty": false,
-  "date": "2026-11-19",
-  "sourceDateEpoch": 1795103033,
+  "date": "2026-12-13",
+  "sourceDateEpoch": 1797181564,
   "dateFrom": "commit",
-  "file": "wall-dashboard-sale-1.1.0.html",
-  "sha256": "ca5c37cd047601867dae3a26b896b1112e7e92f2eb87ba392f5298fcdd1e95be",
-  "bytes": 5881513
+  "file": "wall-dashboard-sale-1.1.1.html",
+  "sha256": "395c5530f9374ec65a87d30806a82a58ac3bda339a427e7eb5d6c651a0f2e736",
+  "bytes": 6164250
 }

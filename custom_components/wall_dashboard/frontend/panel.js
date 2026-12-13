@@ -231,6 +231,19 @@ function safeArea() {
 const CACHE = { html: null, sha: '', p: null };
 export function forget() { CACHE.html = null; CACHE.sha = ''; CACHE.p = null; }
 /* the integration's public folder, as a whole address on Home Assistant's origin */
+/* the panel's height (_fit), pure: own = the height its container gives it, toBox = from its top to the bottom of the
+   first box above it with a height, room = from its top to the bottom of the screen. A height of a strip is not a
+   height (customers' phones, 28.11.2026: the dashboard in a band 20 px high, the rest of the screen Home Assistant's
+   white): less than FIT_LEAST px, or half the room on a short screen, and the panel takes the room left on the screen.
+   Returns the height to set, 0 to keep the container's; check = true only asks whether a height is needed at all. */
+export const FIT_LEAST = 240;
+export function fitHeight(own, toBox, room, check) {
+  const least = Math.max(1, Math.min(FIT_LEAST, Math.round(room * 0.5)));
+  if (own >= least) return 0;
+  if (check) return 1;
+  const h = toBox >= least ? toBox : Math.max(toBox, room);
+  return h > 0 ? Math.round(h) : 0;
+}
 export function filesHref(loc) { try { return new URL(FILES, (loc || location).href).href; } catch (e) { return FILES; } }
 function tokenOf(auth) { try { return String(auth.accessToken || (auth.data && auth.data.access_token) || ''); } catch (e) { return ''; } }
 async function refresh(auth) {
@@ -533,7 +546,10 @@ export class NucleumHubPanel extends Base {
     UP.els.add(this);
     kioskHold(this, this._hass);
     this._fit();
-    if (!this._onResize && typeof window !== 'undefined') { this._onResize = () => this._fit(); window.addEventListener('resize', this._onResize); }
+    if (!this._onResize && typeof window !== 'undefined') {
+      this._onResize = () => this._fit(); window.addEventListener('resize', this._onResize);
+      if (window.visualViewport) window.visualViewport.addEventListener('resize', this._onResize);
+    }
     this._go();
     this._updated();
     /* back on screen after the period: ask once now rather than wait for the timer */
@@ -554,29 +570,34 @@ export class NucleumHubPanel extends Base {
   disconnectedCallback() {
     clearTimeout(this._timer); UP.els.delete(this);
     kioskRelease(this);
-    if (this._onResize) { window.removeEventListener('resize', this._onResize); this._onResize = null; }
+    if (this._onResize) {
+      window.removeEventListener('resize', this._onResize);
+      if (window.visualViewport) window.visualViewport.removeEventListener('resize', this._onResize);
+      this._onResize = null;
+    }
     if (this._ro) { this._ro.disconnect(); this._ro = null; this._roBox = null; }
   }
   /* Home Assistant 2026.10 puts the panel in an inline partial-panel-resolver and a ha-panel-custom of auto height, so
      height:100% was 0 and the dashboard sat in a frame 0 px high: a black page. Without a height from its container the
      panel reaches from its top to the bottom of the first box above it that has one (Home Assistant's drawer: the
      screen beside the sidebar), measured again when the window or that box changes size (its own height cleared first,
-     or the boxes it fills would measure themselves). A container with a height of its own keeps height:100%. */
+     or the boxes it fills would measure themselves). A container with a height of its own keeps height:100%, unless that
+     height is a strip (fitHeight: customers' phones, 28.11.2026, the dashboard drawn in a band 20 px high). */
   _fit() {
     this._insets();
     if (!this.isConnected || typeof ShadowRoot === 'undefined') return;
     if (this._fitted) { this.style.height = ''; this._fitted = false; }
-    if (this.offsetHeight > 0) return;
+    const top = this.getBoundingClientRect().top, room = Math.round((window.innerHeight || 0) - top);
+    if (!fitHeight(this.offsetHeight, 0, room, true)) return;
     let box = null;
     for (let n = this.parentNode; n && !box;) {
       const el = n instanceof ShadowRoot ? n.host : n;
       if (el.nodeType === 1 && el.clientHeight > 0) box = el;
       else n = el.parentNode;
     }
-    if (!box) return;
-    const h = Math.round(box.getBoundingClientRect().bottom - this.getBoundingClientRect().top);
+    const h = fitHeight(this.offsetHeight, box ? Math.round(box.getBoundingClientRect().bottom - top) : 0, room);
     if (h > 0) { this.style.height = h + 'px'; this._fitted = true; }
-    if (box !== this._roBox && typeof ResizeObserver !== 'undefined') {
+    if (box && box !== this._roBox && typeof ResizeObserver !== 'undefined') {
       if (this._ro) this._ro.disconnect();
       this._roBox = box;
       this._ro = new ResizeObserver(() => this._fit());
