@@ -34,6 +34,7 @@
      {kind: 'panel', version, files: '/nucleum_hub/', hass() (Home Assistant's hass, as given to the panel), reload(),
       menu(), toggleMenu(),              Home Assistant's menu, on every screen (D-054, D-088: the whole screen)
       update(), applyUpdate(),           a new version installed, and the reload it needs (D-054, "a new version" below)
+      check(), renew(cover, ms), drawn(),  the same reload under a cover, on a screen nobody touches (D-203, renew() below)
       on('menu' | 'update', fn) -> off}  told when either changes, until the frame is replaced
 
    On every page of Home Assistant's frontend, for an administrator only, about once a day per run of Home Assistant
@@ -52,8 +53,9 @@ export const FILES = '/nucleum_hub/';
 export const INFO = '/api/wall_dashboard/info';
 /* the header of /api/wall_dashboard/app that carries the served file's sha256 (computed by the integration) */
 export const SHA_HEADER = 'X-Nucleum-Hub-Sha256';
-/* the integration's version, from this module's own address (?v=) */
+/* the integration's version and this file's fingerprint, from this module's own address (?v=, &h=) */
 export const VERSION = (() => { try { return new URL(import.meta.url).searchParams.get('v') || ''; } catch (e) { return ''; } })();
+export const LOADER = (() => { try { return loaderOf(new URL(import.meta.url).searchParams.get('h')); } catch (e) { return ''; } })();
 const WAIT_MS = 30000;   /* no answer from Home Assistant within 30 s: it could not be reached */
 
 /* the dashboard's 12 languages (the order of its catalogue) */
@@ -155,19 +157,29 @@ export function withBase(html, href) {
 export function looksLikePage(html) { return /<html[\s>]|<!doctype html/i.test(String(html || '').slice(0, 4096)); }
 /* a sha256 as the integration writes it (64 lowercase hex digits), or '' */
 export function shaOf(v) { const s = String(v == null ? '' : v).trim().toLowerCase(); return /^[0-9a-f]{64}$/.test(s) ? s : ''; }
-/* what an /api/wall_dashboard/info answer says is installed now: {version, sha256} (sha256: of the file the
-   dashboard's view serves now, its "file"), or null when it says nothing usable */
+/* the loader's fingerprint as the integration writes it (the first 10 hex digits of its sha256), or '' */
+export function loaderOf(v) { const s = String(v == null ? '' : v); return /^[0-9a-f]{10}$/.test(s) ? s : ''; }
+/* what an /api/wall_dashboard/info answer says is installed now, or null when it says nothing usable: {version, sha256
+   (of the file the dashboard's view serves now, its "file")} and, only when said (D-202): loader (the fingerprint of the
+   loader a page load would bring), restart: true (another code waits on the disk for Home Assistant's restart) and
+   whole: true (the file is the one its package was made with, so not one half copied) */
 export function buildOf(info) {
   if (!info || typeof info !== 'object') return null;
   const version = typeof info.version === 'string' ? info.version.trim() : '', sha256 = shaOf(info.file);
-  return version || sha256 ? { version, sha256 } : null;
+  if (!version && !sha256) return null;
+  const out = { version, sha256 }, loader = loaderOf(info.loader);
+  if (loader) out.loader = loader;
+  if (info.restart === true) out.restart = true;
+  if (sha256 && info.dashboard && shaOf(info.dashboard.sha256) === sha256) out.whole = true;
+  return out;
 }
-/* what changed between the build this page runs (base) and the one installed now: 'page' (the integration: a new
-   loader too, which only a page load can bring, the element being defined once per page), 'file' (only the
-   dashboard's file: the same loader can show the new one), or '' (nothing, or nothing known on one side) */
+/* what changed between the build this page runs (base) and the one installed now: 'page' (the loader, which only a page
+   load can bring, the element being defined once per page; an integration that does not say its loader: its version),
+   'file' (only the dashboard's file: this loader can show the new one), or '' (nothing, nothing known on one side, or a
+   version that starts with Home Assistant's restart: its file comes with its code) */
 export function changeOf(base, now) {
-  if (!base || !now) return '';
-  if (base.version && now.version && base.version !== now.version) return 'page';
+  if (!base || !now || now.restart) return '';
+  if (base.loader && now.loader ? base.loader !== now.loader : base.version && now.version && base.version !== now.version) return 'page';
   if (base.sha256 && now.sha256 && base.sha256 !== now.sha256) return 'file';
   return '';
 }
@@ -291,23 +303,29 @@ function appHtml(hass) {
 /* ------------------------------------------------------------------ a new version (D-054) */
 /* After the integration is updated (a new package, Home Assistant restarted), a screen left open still runs the old
    loader and the old dashboard. The page compares what it runs with what /api/wall_dashboard/info says is installed:
-   - what it runs (base): the integration's version this module was loaded with (its ?v=) and the sha256 of the
-     dashboard's file it was given (the header SHA_HEADER of /api/wall_dashboard/app, computed by the integration
+   - what it runs (base): this module's own fingerprint and the integration's version (its &h= and ?v=) and the sha256
+     of the dashboard's file it was given (the header SHA_HEADER of /api/wall_dashboard/app, computed by the integration
      from the very bytes it served: no window between two requests, no hashing here, which plain http would not
      allow: crypto.subtle needs a secure context);
-   - what is installed (now): /info's version and its "file", the sha256 of the file the dashboard's view serves now.
+   - what is installed (now): /info's loader and version, and its "file", the sha256 of the file the dashboard's view
+     serves now.
    It asks again when the frontend's connection comes back (Home Assistant restarted: 'ready'; while it is still
    starting, the view may not be there yet, so it tries again after 30 s, 1, 2 and 5 min) and every 30 minutes
    while a panel is on screen (and when one comes back on screen after that long). One small authenticated GET, on
-   Home Assistant's origin, nothing else. Never a reload by itself: the dashboard shows "New version: reload"
-   (WD_HOST.update / on('update')); a tap reloads (applyUpdate):
-   - the integration changed ('page'): Home Assistant's whole page (location.reload(), as Home Assistant's own
+   Home Assistant's origin, nothing else. The dashboard shows "New version: reload" (WD_HOST.update / on('update')) and,
+   once nobody has touched the screen for 5 minutes and nothing is open on it, reloads by itself (D-203, its
+   src/modules/renew.js, through renew() below). What a reload is:
+   - the loader changed ('page'): Home Assistant's whole page (location.reload(), as Home Assistant's own
      "reload" notices do), because the new loader is a new module and the custom element is defined once per page;
    - only the dashboard's file changed ('file'): just the panel's frame, with the new file (the same loader), which
-     keeps Home Assistant's page as it is and takes about a second.
+     keeps Home Assistant's page as it is and takes about a second. A version that needs no restart (D-202) is always this.
    One checker per page (the panel element is made again each time you come back to it). */
 export const CHECK_MS = 30 * 60 * 1000;
 export const RETRY_MS = [30000, 60000, 120000, 300000];
+/* the cover of a reload (renew() below): at least so long on screen, so it is never a blink, and at most so long, should
+   the new dashboard never say it is drawn */
+export const COVER_LEAST = 1000;
+export const COVER_MOST = 15000;
 /* the page reload, a hook so the harness (which stands where Home Assistant's page is) can count it */
 export const HOOKS = { reloadPage() { location.reload(); } };
 const UP = { base: null, now: null, change: '', hass: null, conn: null, timer: 0, every: CHECK_MS, retry: 0, retryTimer: 0,
@@ -315,6 +333,7 @@ const UP = { base: null, now: null, change: '', hass: null, conn: null, timer: 0
 /* a file was given (the first one of this page, or a new one after applyUpdate): it is what this page runs now */
 function loaded(sha) {
   UP.base = { version: VERSION, sha256: sha || '' };
+  if (LOADER) UP.base.loader = LOADER;
   if (UP.now) apply(UP.now); else if (UP.change) { UP.change = ''; emit(); }
 }
 function apply(now) {
@@ -326,12 +345,13 @@ function apply(now) {
   if (c !== UP.change) { UP.change = c; emit(); }
 }
 function emit() { UP.els.forEach(el => { try { el._updated(); } catch (e) {} }); }
-/* the update the dashboard is told about: {change: 'page' | 'file', version, sha256, from} or null */
+/* the update the dashboard is told about: {change: 'page' | 'file', version, sha256, from, whole (buildOf)} or null */
 export function updateInfo() {
-  return UP.change && UP.now ? { change: UP.change, version: UP.now.version, sha256: UP.now.sha256, from: (UP.base && UP.base.version) || '' } : null;
+  return UP.change && UP.now ? { change: UP.change, version: UP.now.version, sha256: UP.now.sha256, from: (UP.base && UP.base.version) || '', whole: !!UP.now.whole } : null;
 }
 /* ask /api/wall_dashboard/info once (one request at a time); why: 'ready' (the connection came back), 'retry',
-   'timer', 'shown' or 'probe' -> the change ('page' | 'file' | '') or null when it could not be asked */
+   'timer', 'shown', 'asked' (the dashboard: a version was just installed), 'renew' or 'probe' -> the change ('page' |
+   'file' | '') or null when it could not be asked */
 export function checkNow(why) {
   if (!UP.hass || !UP.base) return Promise.resolve(null);
   if (UP.busy) return UP.busy;
@@ -507,6 +527,8 @@ iframe{position:absolute;inset:0;display:block;width:100%;height:100%;border:0;m
 .upd[hidden]{display:none}
 .upd svg{width:18px;height:18px;flex:0 0 auto}
 .upd:focus-visible{outline:2px solid var(--primary-text-color,#e1e1e1);outline-offset:3px}
+.cover{z-index:2;opacity:0;transition:opacity .3s ease}
+.cover.on{opacity:1}
 `;
 const ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M11 15h2v2h-2zm0-8h2v6h-2zm1-5C6.47 2 2 6.5 2 12a10 10 0 0 0 10 10a10 10 0 0 0 10-10A10 10 0 0 0 12 2m0 18a8 8 0 0 1-8-8a8 8 0 0 1 8-8a8 8 0 0 1 8 8a8 8 0 0 1-8 8"/></svg>';
 const RELOAD = '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M17.65 6.35A7.96 7.96 0 0 0 12 4a8 8 0 1 0 7.73 10h-2.08A6 6 0 1 1 12 6c1.66 0 3.14.69 4.22 1.78L13 11h7V4z"/></svg>';
@@ -523,6 +545,8 @@ export class NucleumHubPanel extends Base {
     this._narrow = false;
     this._menu = false;              /* the dashboard's menu button opens Home Assistant's sidebar (sidebarBlocked) */
     this._blockedAt = 0; this._blocked = false;
+    this._cov = null;                /* the cover of a reload: {el, ms, at, timer} */
+    this._renewing = false;
     this.loads = 0;                  /* documents the iframe has loaded (the probe reads it) */
     this.route = null; this.panel = null;   /* set by Home Assistant, not used */
     const root = this.attachShadow({ mode: 'open', delegatesFocus: true });
@@ -569,6 +593,7 @@ export class NucleumHubPanel extends Base {
   }
   disconnectedCallback() {
     clearTimeout(this._timer); UP.els.delete(this);
+    this._uncover(true);
     kioskRelease(this);
     if (this._onResize) {
       window.removeEventListener('resize', this._onResize);
@@ -642,6 +667,11 @@ export class NucleumHubPanel extends Base {
       /* a new version installed: {change, version, sha256, from} or null; applyUpdate(): the reload it needs */
       update: () => updateInfo(),
       applyUpdate: () => this.applyUpdate(),
+      /* the reload the dashboard starts itself (D-203): ask now what is installed (after the request on its way, whose
+         answer may be from before); renew() below; this document is drawn */
+      check: () => (UP.busy || Promise.resolve()).then(() => checkNow('asked')),
+      renew: (cover, ms) => this.renew(cover, ms),
+      drawn: () => { if (f === this._frame) this._uncover(); },
       /* on('menu' | 'update', fn) -> off(): fn(menu()) / fn(update()) when it changes */
       on: (type, fn) => {
         const set = ls[type]; if (!set || typeof fn !== 'function') return () => {};
@@ -732,6 +762,54 @@ export class NucleumHubPanel extends Base {
     if (c === 'page' || !this.isConnected) { HOOKS.reloadPage(); return 'page'; }
     forget(); this._state = 'idle'; this._go();
     return 'file';
+  }
+  /* The reload the dashboard starts (D-203, its src/modules/renew.js): by itself, on a screen nobody touches, or from the
+     tap on "New version: reload". What it needs is asked for first, so a Home Assistant that does not answer leaves the
+     screen as it is: for 'file' the new file itself, for 'page' one more look at /info. Then the cover (a whole page of the
+     dashboard's own making, its look is not this file's business), the swap under it, and the cover goes once the new
+     dashboard says it is drawn. ms: its fade. -> 'page' | 'file' | '' (nothing done: no answer, or nothing new after all) */
+  async renew(cover, ms) {
+    if (this._renewing || !UP.change || this._state !== 'shown') return '';
+    this._renewing = true;
+    try {
+      if (UP.change === 'file') {
+        const a = await fetchApp(this._hass);
+        if (a.sha !== UP.now.sha256) { checkNow('renew'); return ''; }   /* another file already: asked again first */
+        await this._cover(cover, ms);
+        if (!this.isConnected) return '';
+        CACHE.html = a.html; CACHE.sha = a.sha; CACHE.p = null;
+        this._state = 'loading'; this._render(a.html);
+        loaded(a.sha);
+        return 'file';
+      }
+      if (await checkNow('renew') !== 'page') return '';
+      await this._cover(cover, ms);
+      HOOKS.reloadPage();
+      return 'page';
+    } catch (e) { return ''; } finally { this._renewing = false; }
+  }
+  /* the cover on, in a frame of its own above the dashboard's -> once it is whole on screen */
+  _cover(html, ms) {
+    this._uncover(true);
+    if (typeof html !== 'string' || !html) return Promise.resolve();
+    const el = document.createElement('iframe'), c = this._cov = { el, ms: ms >= 0 ? Math.min(+ms, 1000) : 300, at: 0, timer: 0 };
+    el.className = 'cover'; el.tabIndex = -1; el.setAttribute('title', 'Nucleum Hub'); el.style.transitionDuration = c.ms + 'ms';
+    c.timer = setTimeout(() => this._uncover(), COVER_MOST);
+    return new Promise(done => {
+      const on = () => { if (c.at) return; c.at = Date.now() + c.ms; el.classList.add('on'); setTimeout(done, c.ms + 30); };
+      el.addEventListener('load', on);
+      setTimeout(on, 1500);          /* a cover that never says it loaded does not hold the reload */
+      el.srcdoc = html;
+      this.shadowRoot.appendChild(el);
+    });
+  }
+  _uncover(now) {
+    const c = this._cov; if (!c) return;
+    const left = now ? 0 : c.at + COVER_LEAST - Date.now();
+    clearTimeout(c.timer);
+    if (left > 0) { c.timer = setTimeout(() => this._uncover(), left); return; }
+    this._cov = null; c.el.classList.remove('on');
+    setTimeout(() => c.el.remove(), now ? 0 : c.ms + 30);
   }
   /* what the panel shows: {state, reason, loads, update} (the probe) */
   get status() { const m = this._box.querySelector('.msg'); return { state: this._state, reason: m ? m.getAttribute('data-reason') : null, loads: this.loads, update: !this._upd.hidden }; }

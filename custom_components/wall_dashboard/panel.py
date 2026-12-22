@@ -10,9 +10,9 @@
   the cameras' HLS live image, loaded by the dashboard only when a camera opens; D-106).
 - Two authenticated views: ``/api/wall_dashboard/app``, the dashboard's file exactly as it was built
   (nothing injected, ``no-store``, its sha256 in ``X-Nucleum-Hub-Sha256``), and
-  ``/api/wall_dashboard/info``, the integration's version, the build of the dashboard it carries
-  (``frontend/build-info.json``) and the sha256 of the file the first view serves now (``file``): a
-  screen left open after an update compares them with what it runs (D-054).
+  ``/api/wall_dashboard/info``, the integration's version, the loader's fingerprint, the build of the
+  dashboard it carries (``frontend/build-info.json``) and the sha256 of the file the first view serves
+  now (``file``): a screen left open after an update compares them with what it runs (D-054, D-202).
 
 tools/package.mjs puts the dashboard's file, its build-info.json and the pictures into ``frontend/``;
 the committed folder has only the loader (``frontend/README.txt``). The contract with the loader and
@@ -71,6 +71,15 @@ TEXT_MISSING = (
     "Install the package again."
 )
 _BUILD_KEYS = ("build", "edition", "sha256")
+
+
+def read_build_info(folder: Path) -> dict[str, Any] | None:
+    """The package's build-info.json as it is (the edition, the version, the dates, the code), or None (blocking)."""
+    try:
+        info = json.loads((folder / FRONTEND_BUILD_INFO).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return info if isinstance(info, dict) else None
 
 
 def missing_files(folder: Path = FRONTEND) -> list[str]:
@@ -149,11 +158,8 @@ class DashboardFile:
 
     def build_info(self) -> dict[str, str] | None:
         """``{build, edition, sha256}`` from the package's build-info.json, or None (blocking)."""
-        try:
-            raw = json.loads((self.folder / FRONTEND_BUILD_INFO).read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return None
-        if not isinstance(raw, dict):
+        raw = read_build_info(self.folder)
+        if raw is None:
             return None
         out: dict[str, str] = {}
         for key in _BUILD_KEYS:
@@ -203,12 +209,15 @@ class DashboardAppView(HomeAssistantView):
 
 
 class DashboardInfoView(HomeAssistantView):
-    """``/api/wall_dashboard/info``: ``{version, dashboard: {build, edition, sha256} | null, file: sha256 | null}``.
+    """``/api/wall_dashboard/info``: ``{version, loader, restart, dashboard: {build, edition, sha256} | null,
+    file: sha256 | null}``.
 
     ``file`` is the sha256 of the file ``/api/wall_dashboard/app`` serves now (the same value it sends in
-    ``X-Nucleum-Hub-Sha256``), or null when the package has none. The panel's loader asks this on a
-    reconnection and every 30 minutes, and offers "New version: reload" when the version or the file
-    differs from what the screen runs (D-054). Cheap when nothing changed: the file's size and time."""
+    ``X-Nucleum-Hub-Sha256``), or null when the package has none. ``loader`` is the fingerprint in the loader's
+    address, so what a page load brings; ``restart`` is true while a version that changes the code waits on the disk
+    for Home Assistant's restart: its file comes with it (D-202). The panel's loader asks this on a reconnection and
+    every 30 minutes, and offers "New version: reload" when the loader or the file differs from what the screen runs
+    (D-054). Cheap when nothing changed: the file's size and time."""
 
     url = URL_INFO
     name = "api:wall_dashboard:info"
@@ -221,10 +230,13 @@ class DashboardInfoView(HomeAssistantView):
         data = async_loaded_data(self.hass)
         if data is None:
             return _text(404, TEXT_NOT_SET_UP)
+        if data.light is not None:
+            await data.light.async_look()
         dashboard = await self.hass.async_add_executor_job(data.dashboard.build_info)
         got = await data.dashboard.async_get()
         return self.json(
-            {"version": data.version, "dashboard": dashboard, "file": got[2] if got else None},
+            {"version": data.version, "loader": data.loader, "restart": data.light is not None and data.light.waits,
+             "dashboard": dashboard, "file": got[2] if got else None},
             headers={hdrs.CACHE_CONTROL: CACHE_APP},
         )
 
@@ -281,14 +293,15 @@ def async_remove_panel(hass: HomeAssistant) -> None:
 
 
 def module_url(version: str, tag: str = "") -> str:
-    """The loader's address: the version (``v``, which the loader reads as its own) and its file's fingerprint (``h``)."""
+    """The loader's address: the version (``v``) and its file's fingerprint (``h``), which the loader reads as its own."""
     return f"{URL_PANEL_JS}?v={version}" + (f"&h={tag}" if tag else "")
 
 
 def panel_config(version: str, title: str = PANEL_TITLE, tag: str = "") -> dict[str, Any]:
     """The panel's registration, as the contract fixes it (docs/PACHET.md): the loader's module carries
-    the version in its address (``v``, which the loader reads as its own) and the fingerprint of its file (``h``, for the
-    browser's cache only), and gets the version in its config too; the sidebar shows ``title``."""
+    the version in its address (``v``) and the fingerprint of its file (``h``, for the browser's cache and for the
+    screens, which tell by it whether a page load would bring another loader), and gets the version in its config too;
+    the sidebar shows ``title``."""
     return {
         "frontend_url_path": PANEL_URL_PATH,
         "webcomponent_name": PANEL_COMPONENT,

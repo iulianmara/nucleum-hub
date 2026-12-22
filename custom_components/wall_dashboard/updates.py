@@ -27,6 +27,7 @@ Assistant's memory:
   the public repository holds only the sale package.
 
 It keeps one thing, in hass.data: when the provider's refresh was last claimed in this run (const.DATA_UPDATE_REFRESH).
+The versions that need no restart, and their install by night, are light_updates.py's; the answer carries what it says.
 
 Imports Home Assistant (its registries) but never the licence: the owner's package has no licence/ (D-037).
 """
@@ -314,7 +315,9 @@ def async_status(hass: HomeAssistant, data: WallDashboardData, raw_candidate: An
     summary = attributes.get("release_summary")
     summary_waits = isinstance(summary, str) and HACS_RESTART_SUMMARY in summary.lower()
     refs = restart_refs(hass)
-    restart_needed = bool(refs) or summary_waits
+    # a version whose code already runs needs no restart, whatever its provider says (D-202, light_updates.py)
+    code = data.light.code if data.light is not None else None
+    restart_needed = (bool(refs) or summary_waits) and code is None
     edition = "sale" if data.edition == EDITION_SALE else "owner"
     candidate = candidate_of(raw_candidate)
     covered, reason, until = _coverage(data, edition, candidate)
@@ -339,12 +342,15 @@ def async_status(hass: HomeAssistant, data: WallDashboardData, raw_candidate: An
         "reason": reason,
         "covered_until": until,
         "edition": edition,
-        "pending_version": pending_of(refs, attributes.get("installed_version"), summary_waits),
+        "pending_version": (pending_of(refs, attributes.get("installed_version"), summary_waits)
+                            if restart_needed else None),
         "latest_raw": latest_raw if isinstance(latest_raw, str) else None,
         "supports_version": supports_version(attributes),
         "warning_accepted": warning_accepted(hass, provider, user_id),
         "refresh_due": refresh_due,
         "refresh_claimed": refresh_claimed,
+        "code": code,
+        "auto": data.light.said() if data.light is not None else None,
     }
 
 

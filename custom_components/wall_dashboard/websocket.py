@@ -19,6 +19,8 @@
   for the loader's look, which claims the provider's daily refresh here (updates.py; contract v2:
   docs/ACTUALIZARE-INTEGRARE.md). Only a Home Assistant admin: only an admin can install it or restart Home Assistant,
   and a wall tablet's ordinary user is shown nothing.
+- ``wall_dashboard/update/auto`` (D-203), in the sale edition: "New cards arrive by themselves" turned on or off, and the
+  version an administrator has seen (light_updates.py). Only a Home Assistant admin.
 
 Later ones go here too: ``wall_dashboard/feedback/info`` and ``/send`` (docs/FEEDBACK-INTEGRARE.md), the
 configuration (plan §4.8).
@@ -76,6 +78,7 @@ from .const import (
     WS_NOTIFY_SEND,
     WS_NOTIFY_TEST,
     WS_PLACES,
+    WS_UPDATE_AUTO,
     WS_UPDATE_STATUS,
 )
 from .models import WallDashboardData, async_loaded_data
@@ -109,6 +112,7 @@ def async_register_websocket(hass: HomeAssistant) -> None:
     """Register the commands of every edition, once per Home Assistant run."""
     websocket_api.async_register_command(hass, ws_artwork_info)
     websocket_api.async_register_command(hass, ws_update_status)
+    websocket_api.async_register_command(hass, ws_update_auto)
     websocket_api.async_register_command(hass, ws_lists_info)
     websocket_api.async_register_command(hass, ws_lists_restore)
     websocket_api.async_register_command(hass, ws_lists_pin)
@@ -167,13 +171,15 @@ def ws_artwork_info(
     vol.Optional("candidate"): updates.request_candidate,
     vol.Optional("claim_refresh"): bool,
 })
-@callback
-def ws_update_status(
+@websocket_api.async_response
+async def ws_update_status(
     hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
 ) -> None:
     """``{"provider", "repository_id", "entity_id", "installed", "latest", "available", "in_progress", "percentage",
     "restart_needed", "covered", "reason", "covered_until", "edition", "pending_version", "latest_raw",
-    "supports_version", "warning_accepted", "refresh_due", "refresh_claimed"}`` (updates.async_status; contract v2).
+    "supports_version", "warning_accepted", "refresh_due", "refresh_claimed", "code", "auto"}`` (updates.async_status;
+    contract v2 with v3's two). What is on the disk is read first, so a version just installed that needs no restart is
+    said so (light_updates.py).
 
     ``candidate``: the new version as the dashboard read it from the release notes, null or exactly ``{"version",
     "released", "lts"}`` (updates.request_candidate: any other form is ``invalid_format``, before the command runs), for
@@ -186,6 +192,8 @@ def ws_update_status(
     if data is None:
         connection.send_error(msg["id"], ERR_UNKNOWN_COMMAND, "Unknown command.")
         return
+    if data.light is not None:
+        await data.light.async_look()
     user_id = getattr(connection.user, "id", None)
     status = updates.async_status(
         hass, data, msg.get("candidate"), claim_refresh=msg.get("claim_refresh") is True, user_id=user_id)
@@ -194,6 +202,24 @@ def ws_update_status(
     except Exception:  # noqa: BLE001 (the repair is a nicety; the answer goes all the same)
         _LOGGER.exception("The repair of an uncovered Nucleum Hub version could not be updated")
     connection.send_result(msg["id"], status)
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command({
+    vol.Required("type"): WS_UPDATE_AUTO,
+    vol.Optional("on"): bool,
+    vol.Optional("seen"): str,
+})
+@callback
+def ws_update_auto(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    """``{"on", "failed", "last"}``: "New cards arrive by themselves" turned on or off, or the version an administrator has
+    seen (light_updates.py; the status answer's ``auto``). ``unknown_command`` in the owner's edition and while no entry is
+    loaded."""
+    data = async_loaded_data(hass)
+    if data is None or data.light is None:
+        connection.send_error(msg["id"], ERR_UNKNOWN_COMMAND, "Unknown command.")
+        return
+    connection.send_result(msg["id"], data.light.set(on=msg.get("on"), seen=msg.get("seen")))
 
 
 @websocket_api.websocket_command({vol.Required("type"): WS_LISTS_INFO})

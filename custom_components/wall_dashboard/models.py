@@ -30,6 +30,7 @@ class WallDashboardData:
     panel: bool = False  # True once the sidebar panel is registered (removed again on unload)
     title: str = ""  # the title the sidebar's entry shows (the config entry's; __init__.py _async_entry_updated)
     module_url: str = ""  # the loader's address, the panel's module and the extra module of every page (dashboard.py)
+    loader: str = ""  # the loader's fingerprint in that address (panel.loader_tag), told to the screens (D-202)
     lovelace: bool = False  # True once the Lovelace dashboard is registered (dashboard.py; removed again on unload)
     edition: str | None = None  # the packaged dashboard's edition (frontend/build-info.json), None without one
     # The licence (sale edition only, D-037): its manager (licence/manager.py) and the options flow's class
@@ -51,6 +52,8 @@ class WallDashboardData:
     albums: Any = None
     # The heating stopped from a window's notification (D-146, heat_resume.py): back on once the windows close
     heat: Any = None
+    # The versions that need no restart (D-202, light_updates.py; the sale edition only)
+    light: Any = None
 
 
 WallDashboardConfigEntry = ConfigEntry[WallDashboardData]

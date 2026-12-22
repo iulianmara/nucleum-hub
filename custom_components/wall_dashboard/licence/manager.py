@@ -394,6 +394,18 @@ class LicenceManager:
             return {"covered": False, "reason": said["reason"], "until": until}
         return {"covered": True, "reason": None, "until": until}
 
+    @callback
+    def set_build(self, build_info: Any) -> None:
+        """The build the screens run from now on: a version installed without a restart (light_updates.py), judged by its
+        own release day at once, as after a restart."""
+        stamps = build_stamps(build_info)
+        if stamps is None or self._stopped or self._broken is not None:
+            return
+        self._build = stamps
+        version = build_info.get("version")
+        self._version = version if is_version(version) else None
+        self._changed()
+
     def _said_now(self, now: float) -> dict[str, Any]:
         """The payload without what does not change with the state (``now``, the link's language): a change of any
         of it, the trial's three fields included, is pushed to the subscriptions (_changed)."""

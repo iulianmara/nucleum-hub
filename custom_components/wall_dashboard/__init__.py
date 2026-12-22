@@ -14,7 +14,8 @@ executor and inside ``try`` (docs/LANSARE-PLAN.md §4.2), so a licence that fail
 
 A new version (D-103, ``updates.py``, docs/ACTUALIZARE-INTEGRARE.md): the WebSocket command an admin's dashboard and the
 loader ask, which reads the update entity of HACS or the Marketplace and, in the sale edition, the licence; nothing to
-start here (it keeps no state).
+start here (it keeps no state). A version that changes only the dashboard needs no restart, and arrives by itself if an
+administrator wants it (D-202, ``light_updates.py``, the sale edition only).
 
 Later, each in its own module with a field in ``WallDashboardData`` (docs/LANSARE-PLAN.md §4.2,
 §6.4; LANSARE-STACK.md Anexa G): the feedback relay (docs/FEEDBACK-INTEGRARE.md).
@@ -23,7 +24,6 @@ Later, each in its own module with a field in ``WallDashboardData`` (docs/LANSAR
 from __future__ import annotations
 
 import importlib
-import json
 import logging
 from pathlib import Path
 import types
@@ -39,6 +39,7 @@ from .artwork import ArtworkService, async_register_views
 from .lists import ListsTracker
 from .notify_lists import ListNotifier
 from .heat_resume import HeatResume
+from .light_updates import LightUpdates, code_of
 from .config_store import ConfigStore
 from . import camera_photos, photos
 from .tiles import MapTiles
@@ -47,8 +48,8 @@ from .const import (
     DATA_LICENCE_REGISTERED,
     DATA_REGISTERED,
     DOMAIN,
+    DATA_RUNNING_CODE,
     EDITION_SALE,
-    FRONTEND_BUILD_INFO,
     NAME,
     SIGNAL_LICENCE,
 )
@@ -57,19 +58,10 @@ from .models import WallDashboardConfigEntry, WallDashboardData
 _LOGGER = logging.getLogger(__name__)
 
 
-def _build_info(folder: Path) -> dict[str, Any] | None:
-    """The package's frontend/build-info.json as it is (the edition, the version, the dates), or None."""
-    try:
-        info = json.loads((folder / FRONTEND_BUILD_INFO).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    return info if isinstance(info, dict) else None
-
-
 def _startup_reads(folder: Path) -> tuple[list[str], list[str], dict[str, Any] | None]:
     """In the executor: the picture formats this Home Assistant can decode (imports Pillow and
     pillow-heif), the files missing from the package's frontend folder, and its build-info.json."""
-    return convert.supported_formats(), panel.missing_files(folder), _build_info(folder)
+    return convert.supported_formats(), panel.missing_files(folder), panel.read_build_info(folder)
 
 
 async def _async_heif(hass: HomeAssistant, entry: WallDashboardConfigEntry) -> None:
@@ -109,6 +101,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: WallDashboardConfigEntry
             ", frontend/".join(missing),
         )
     edition = build_info.get("edition") if build_info else None
+    # The code Home Assistant runs: the package's at the first setup of this run. A reload of the entry starts the same
+    # modules again, whatever was installed meanwhile, so it is never read again (D-202, light_updates.py).
+    hass.data.setdefault(DATA_RUNNING_CODE, code_of(build_info))
     artwork = ArtworkService(hass)
     entry.runtime_data = WallDashboardData(
         version=version,
@@ -134,6 +129,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: WallDashboardConfigEntry
     # The sidebar's panel, on every setup, under the entry's title; it leaves with the entry (async_unload_entry).
     # Renamed in Settings › Devices & services, the sidebar follows at once (_async_entry_updated).
     tag = await hass.async_add_executor_job(panel.loader_tag)
+    entry.runtime_data.loader = tag
     entry.runtime_data.module_url = panel.module_url(version, tag)
     entry.runtime_data.panel = await panel.async_register_panel(hass, version, _title(entry), tag)
     entry.runtime_data.title = _title(entry)
@@ -206,6 +202,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: WallDashboardConfigEntry
     # The licence, last and apart: the panel is already there whatever happens below.
     if entry.runtime_data.edition == EDITION_SALE:
         await _async_start_licence(hass, entry.runtime_data, build_info)
+        # The versions that need no restart (D-202), after the licence, which judges them.
+        try:
+            entry.runtime_data.light = LightUpdates(hass, entry.runtime_data, build_info)
+            await entry.runtime_data.light.async_start()
+        except Exception:  # noqa: BLE001 (every version then asks and needs a restart, as before)
+            _LOGGER.exception("The updates without a restart could not start")
+            entry.runtime_data.light = None
 
     # Later features are set up here (see the module's docstring).
     return True
@@ -291,6 +294,12 @@ async def async_unload_entry(hass: HomeAssistant, entry: WallDashboardConfigEntr
             except Exception:  # noqa: BLE001
                 _LOGGER.exception("The idle screen's %s did not stop cleanly", part)
             setattr(data, part, None)
+    if data.light is not None:
+        try:
+            await data.light.async_stop()
+        except Exception:  # noqa: BLE001
+            _LOGGER.exception("The updates without a restart did not stop cleanly")
+        data.light = None
     if data.licence is not None:
         try:
             await data.licence.async_stop()

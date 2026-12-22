@@ -126,6 +126,14 @@ UPDATE_PROVIDERS: Final = ("marketplace", "hacs")
 # {"type": "wall_dashboard/update/status", "candidate"?: null | {"version", "released", "lts"}, "claim_refresh"?: bool}
 # (websocket.py, updates.py).
 WS_UPDATE_STATUS: Final = f"{DOMAIN}/update/status"
+# The versions that need no restart (D-202, D-203; light_updates.py): the setting "New cards arrive by themselves" and the
+# version an administrator has seen, {"type": "wall_dashboard/update/auto", "on"?: bool, "seen"?: "1.1.4"}, admin only
+WS_UPDATE_AUTO: Final = f"{DOMAIN}/update/auto"
+# the fingerprint of the code this run of Home Assistant started with (frontend/build-info.json "code")
+DATA_RUNNING_CODE: Final = f"{DOMAIN}_running_code"
+# the night's install: at 03:12, Home Assistant's time (the hour and the minute), at most this many nights for a version
+LIGHT_NIGHT: Final = (3, 12)
+LIGHT_NIGHTS: Final = 3
 # The Lists (D-104, lists.py): the history, the removed items and the suggestions; a removed item brought back
 WS_LISTS_INFO: Final = f"{DOMAIN}/lists/info"
 WS_LISTS_RESTORE: Final = f"{DOMAIN}/lists/restore"
