@@ -134,7 +134,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: WallDashboardConfigEntry
     entry.runtime_data.panel = await panel.async_register_panel(hass, version, _title(entry), tag)
     entry.runtime_data.title = _title(entry)
     # The same dashboard in the lists of Lovelace dashboards, for the kiosk apps (D-087); it leaves with the entry too.
-    entry.runtime_data.lovelace = dashboard.async_register(hass, _title(entry), entry.runtime_data.module_url)
+    entry.runtime_data.lovelace = dashboard.async_register(
+        hass, _title(entry), version, entry.runtime_data.module_url)
     entry.async_on_unload(entry.add_update_listener(_async_entry_updated))
     if "heic" not in formats:
         hass.async_create_background_task(_async_heif(hass, entry), "wall_dashboard pillow-heif")
@@ -228,7 +229,7 @@ async def _async_entry_updated(hass: HomeAssistant, entry: WallDashboardConfigEn
     panel.async_remove_panel(hass)
     data.panel = await panel.async_register_panel(hass, data.version, _title(entry))
     if data.lovelace:
-        data.lovelace = dashboard.async_register(hass, _title(entry), data.module_url, update=True)
+        data.lovelace = dashboard.async_register(hass, _title(entry), data.version, data.module_url, update=True)
     data.title = _title(entry)
 
 

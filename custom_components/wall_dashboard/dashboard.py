@@ -2,20 +2,19 @@
 offer only Home Assistant's Lovelace dashboards and the add-ons' pages, never an integration's panel, so the sidebar's
 "Nucleum Hub" (``panel.py``) is not in their list. This adds one more entry, with nothing for the user to set up:
 
-- The Lovelace dashboard ``/nucleum-hub-dashboard``, under the sidebar entry's title, for every user and hidden from
-  the sidebar (``show_in_sidebar`` False), so the sidebar keeps its one "Nucleum Hub".
-- Read-only: mode ``yaml`` and its config fixed here (``dashboard_config``), one panel view with the card
-  ``custom:nucleum-hub-card`` of ``frontend/panel.js``, which shows the same dashboard as the panel on the whole
-  screen: while it is on screen, Lovelace's toolbar is hidden and Home Assistant's kiosk mode keeps the sidebar in a
-  drawer, opened only by the dashboard's own menu button (the owner's choice, 24.10.2026).
-- The loader is loaded on every page of the frontend (``frontend.add_extra_js_url``) at the very address the panel
-  imports it from, so it is one module and the card is defined before Lovelace draws it.
-
-Home Assistant has no public way for an integration to add a Lovelace dashboard. This does what Lovelace does for a
-YAML dashboard: a ``LovelaceConfig`` of its own in ``hass.data[LOVELACE_DATA].dashboards`` (which the websocket's
-``lovelace/config`` reads by its ``url_path``) and the panel registered with the component ``lovelace`` (the same in
-2026.3 and 2026.10). Imported here, not at module level, and guarded: when a later Home Assistant changes them, only
-this entry is missing (a warning in the log), never the sidebar's panel or the rest of the integration.
+- The address ``/nucleum-hub-dashboard``, under the sidebar entry's title, for every user and hidden from the sidebar
+  (``show_in_sidebar`` False), so the sidebar keeps its one "Nucleum Hub". What it shows is the sidebar's own panel
+  (``panel.shown``): Home Assistant asks for the panel's module when the address is opened. It was a Lovelace view with
+  our card until 30.12.2026 (D-220): a card's module comes only with the page (``frontend.add_extra_js_url``), and a page
+  loaded while Home Assistant still starts, before this integration, never has it. The wall tablet reloads by itself at
+  that very moment after every update of Home Assistant, and stayed on Lovelace's "Configuration error".
+- Its place in the lists: a read-only ``LovelaceConfig`` of its own, as a YAML dashboard's, in
+  ``hass.data[LOVELACE_DATA].dashboards`` (what ``lovelace/dashboards/list`` and ``lovelace/config`` read). Home Assistant
+  has no public way to add one (the same in 2026.3 and 2026.12), so it is imported here, not at module level, and
+  guarded: when a later Home Assistant changes it, only the list's entry is missing (a warning in the log), never the
+  address, the sidebar's panel or the rest of the integration.
+- The loader on every page of the frontend all the same (``frontend.add_extra_js_url``), at the address the panel imports
+  it from, so it is one module: the new version's daily check (D-103), and the card ``custom:nucleum-hub-card``.
 """
 
 from __future__ import annotations
@@ -26,10 +25,11 @@ from typing import Any
 from homeassistant.core import HomeAssistant
 
 from .const import CARD_TYPE, DASHBOARD_URL_PATH, PANEL_ICON, PANEL_TITLE
+from .panel import shown
 
 _LOGGER = logging.getLogger(__name__)
 
-LOVELACE = "lovelace"
+CUSTOM = "custom"
 MODE_YAML = "yaml"
 
 
@@ -83,58 +83,58 @@ def _dashboards(hass: HomeAssistant) -> dict[str | None, Any] | None:
     return getattr(data, "dashboards", None)
 
 
-def async_register(hass: HomeAssistant, title: str, module_url: str, *, update: bool = False) -> bool:
-    """The dashboard (or, with ``update``, its new title) and the loader on every page. False when it could not be added:
-    the address taken by a dashboard of the user's, or a Home Assistant whose Lovelace is not what this expects."""
+def async_register(hass: HomeAssistant, title: str, version: str, module_url: str, *, update: bool = False) -> bool:
+    """The address (or, with ``update``, its new title), its place in the lists and the loader on every page. False when
+    the address is taken by a dashboard of the user's."""
     from homeassistant.components import frontend  # noqa: PLC0415
 
+    try:
+        frontend.async_register_built_in_panel(
+            hass,
+            CUSTOM,
+            sidebar_title=title,
+            sidebar_icon=PANEL_ICON,
+            frontend_url_path=DASHBOARD_URL_PATH,
+            config=shown(version, module_url),
+            require_admin=False,
+            update=update,
+            show_in_sidebar=False,
+        )
+    except ValueError:
+        _LOGGER.warning(
+            "A dashboard already uses the address /%s, so Nucleum Hub is not added to the lists of dashboards "
+            "(the sidebar's Nucleum Hub is not affected); give that dashboard another address and reload Nucleum Hub",
+            DASHBOARD_URL_PATH,
+        )
+        return False
+    frontend.add_extra_js_url(hass, module_url)
     try:
         dashboards = _dashboards(hass)
         if dashboards is None:
             raise LookupError("Lovelace keeps no dashboards")
-        existing = dashboards.get(DASHBOARD_URL_PATH)
-        ours = _config_class()
-        if existing is not None and not isinstance(existing, ours):
-            _LOGGER.warning(
-                "A dashboard already uses the address /%s, so Nucleum Hub is not added to the lists of dashboards "
-                "(the sidebar's Nucleum Hub is not affected); give that dashboard another address and reload Nucleum Hub",
-                DASHBOARD_URL_PATH,
-            )
-            return False
-        frontend.async_register_built_in_panel(
-            hass,
-            LOVELACE,
-            sidebar_title=title,
-            sidebar_icon=PANEL_ICON,
-            frontend_url_path=DASHBOARD_URL_PATH,
-            config={"mode": MODE_YAML},
-            require_admin=False,
-            update=update and existing is not None,
-            show_in_sidebar=False,
-        )
-        dashboards[DASHBOARD_URL_PATH] = ours(hass, title)
-    except Exception as err:  # noqa: BLE001 (Home Assistant's internals: whatever changed, the panel stays)
+        dashboards[DASHBOARD_URL_PATH] = _config_class()(hass, title)
+    except Exception as err:  # noqa: BLE001 (Home Assistant's internals: whatever changed, the address stays)
         _LOGGER.warning(
-            "Nucleum Hub could not be added to the lists of dashboards (%s); the sidebar's Nucleum Hub is not affected",
-            err,
+            "Nucleum Hub could not be added to the lists of dashboards (%s); its address /%s and the sidebar's Nucleum "
+            "Hub are not affected",
+            err, DASHBOARD_URL_PATH,
         )
-        return False
-    frontend.add_extra_js_url(hass, module_url)
     return True
 
 
 def async_remove(hass: HomeAssistant, module_url: str) -> None:
-    """The dashboard leaves the lists and the loader the pages (from the next page load)."""
+    """The dashboard leaves the lists and the loader the pages (from the next page load). Only after async_register said
+    True: the address is ours."""
     from homeassistant.components import frontend  # noqa: PLC0415
 
     try:
         frontend.remove_extra_js_url(hass, module_url)
     except (KeyError, ValueError):
         pass
+    frontend.async_remove_panel(hass, DASHBOARD_URL_PATH, warn_if_unknown=False)
     try:
         dashboards = _dashboards(hass)
         if dashboards is not None and _CLASS and isinstance(dashboards.get(DASHBOARD_URL_PATH), _CLASS[0]):
             dashboards.pop(DASHBOARD_URL_PATH, None)
-            frontend.async_remove_panel(hass, DASHBOARD_URL_PATH, warn_if_unknown=False)
     except Exception as err:  # noqa: BLE001
         _LOGGER.debug("Nucleum Hub's dashboard entry was not removed: %s", err)

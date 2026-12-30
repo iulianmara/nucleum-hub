@@ -297,6 +297,15 @@ def module_url(version: str, tag: str = "") -> str:
     return f"{URL_PANEL_JS}?v={version}" + (f"&h={tag}" if tag else "")
 
 
+def shown(version: str, url: str) -> dict[str, Any]:
+    """What Home Assistant's frontend needs to show the panel at an address, as ``panel_custom`` writes it for the
+    sidebar's: the element and its module, which it loads when the address is opened (dashboard.py)."""
+    return {
+        "version": version,
+        "_panel_custom": {"name": PANEL_COMPONENT, "embed_iframe": False, "trust_external": False, "module_url": url},
+    }
+
+
 def panel_config(version: str, title: str = PANEL_TITLE, tag: str = "") -> dict[str, Any]:
     """The panel's registration, as the contract fixes it (docs/PACHET.md): the loader's module carries
     the version in its address (``v``) and the fingerprint of its file (``h``, for the browser's cache and for the

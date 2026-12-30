@@ -31,7 +31,7 @@ class WallDashboardData:
     title: str = ""  # the title the sidebar's entry shows (the config entry's; __init__.py _async_entry_updated)
     module_url: str = ""  # the loader's address, the panel's module and the extra module of every page (dashboard.py)
     loader: str = ""  # the loader's fingerprint in that address (panel.loader_tag), told to the screens (D-202)
-    lovelace: bool = False  # True once the Lovelace dashboard is registered (dashboard.py; removed again on unload)
+    lovelace: bool = False  # True once /nucleum-hub-dashboard is registered (dashboard.py; removed again on unload)
     edition: str | None = None  # the packaged dashboard's edition (frontend/build-info.json), None without one
     # The licence (sale edition only, D-037): its manager (licence/manager.py) and the options flow's class
     # (licence/flow.py), both None when the edition has none or it could not start. Typed loosely so that nothing

@@ -197,6 +197,7 @@ function kioskMode(on) {
 function kioskHold(owner, hass) {
   if (KIOSK.owners.has(owner)) return;
   KIOSK.owners.add(owner);
+  try { holdUpdate(document.querySelector('home-assistant')); } catch (e) {}
   if (!hass) { try { hass = document.querySelector('home-assistant').hass; } catch (e) {} }
   if (!KIOSK.mine && !(hass && hass.kioskMode === true)) { KIOSK.mine = true; kioskMode(true); }
 }
@@ -219,6 +220,42 @@ export function sidebarBlocked(doc) {
     const dr = main.shadowRoot.querySelector('ha-drawer');
     return !!dr && /^0(px)?$/.test(view.getComputedStyle(dr).getPropertyValue('--mdc-drawer-width').trim());
   } catch (e) { return false; }
+}
+
+/* ------------------------------------------------------------------ Home Assistant updated itself */
+/* Home Assistant's page reloads itself as soon as the connection is back with another version of Home Assistant
+   (<home-assistant>._checkUpdate, the same method from 2026.3 to 2027.1; over http at once). Home Assistant is then still
+   starting and its integrations come last, this one among them: the address of Nucleum Hub answers "404: Not Found", from
+   2027.1 the page goes to the main dashboard instead, and a page taken that early has no Nucleum Hub in it ("Configuration
+   error" on a dashboard with our card). Nobody stands by a tablet on a wall to reload it.
+   So, while Nucleum Hub is on screen, that method waits until Nucleum Hub is back among Home Assistant's panels (get_panels,
+   every 2 s, for at most 10 minutes); meanwhile the page is as after any restart. Gone to another page, or the time over:
+   Home Assistant's own way. Nothing else of its page is touched, and without that method everything is as before. */
+export const BACK = { every: 2000, longest: 600000 };
+export const PATHS = ['nucleum-hub', 'nucleum-hub-dashboard'];
+const firstOf = () => String(location.pathname || '').split('/')[1] || '';
+async function panelsBack(conn, at) {
+  const till = Date.now() + BACK.longest;
+  while (Date.now() < till && firstOf() === at) {
+    let p = null; try { p = await conn.sendMessagePromise({ type: 'get_panels' }); } catch (e) {}
+    if (p && p[PATHS[0]] && (!at || p[at])) return;
+    await new Promise(ok => setTimeout(ok, BACK.every));
+  }
+}
+export function holdUpdate(ha) {
+  const own = ha && ha._checkUpdate;
+  if (typeof own !== 'function' || own.nucleumHub) return false;
+  let waiting = false;
+  ha._checkUpdate = function (conn) {
+    const at = firstOf(), other = !!ha._haVersion && !!conn && conn.haVersion !== ha._haVersion;
+    if (waiting) return undefined;                                  /* the connection gone and back once more */
+    if (!other || !(KIOSK.owners.size || PATHS.includes(at))) return own.call(ha, conn);
+    waiting = true;
+    panelsBack(conn, at).then(() => { waiting = false; own.call(ha, conn); }).catch(() => {});
+    return undefined;
+  };
+  ha._checkUpdate.nucleumHub = true;
+  return true;
 }
 
 /* ------------------------------------------------------------------ Home Assistant */
